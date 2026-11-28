@@ -13,6 +13,14 @@ CREATE TABLE IF NOT EXISTS books (
     rating INTEGER NOT NULL,
     url    TEXT    NOT NULL
 );
+
+-- Report bookkeeping lives next to the data. Only the file's *path* is stored,
+-- never its bytes: store and link.
+CREATE TABLE IF NOT EXISTS reports (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    path       TEXT,
+    created_at TEXT NOT NULL
+);
 """
 
 
