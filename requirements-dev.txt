@@ -1,0 +1,4 @@
+-r requirements.txt
+# only for docs/make_screenshots.py
+pypdfium2
+pillow

@@ -1,0 +1,37 @@
+$ python seed.py
+SELECT COUNT(*) FROM books -> 60
+$ time curl -i -X POST http://localhost:8000/reports
+HTTP/1.1 201 Created
+content-length: 163
+content-type: application/json
+
+{"id":1,"status":"done","created_at":"2026-11-28T07:00:38+00:00","report_date":"2026-11-28","min_rating":1,"forced":false,"trigger":"api","file":"/reports/1/file"}
+
+real	0m0.890s
+
+$ curl http://localhost:8000/reports/1
+{"id":1,"status":"done","created_at":"2026-11-28T07:00:38+00:00","report_date":"2026-11-28","min_rating":1,"forced":false,"trigger":"api","file":"/reports/1/file"}
+$ curl -o my-report.pdf http://localhost:8000/reports/1/file
+HTTP 200, application/pdf, 76181 bytes
+$ curl -i http://localhost:8000/reports/999
+HTTP/1.1 404 Not Found
+{"detail":"report not found"}
+
+# double-click proof: two identical POSTs fired at the same moment
+$ curl -X POST .../reports -d {"min_rating": 4} & curl -X POST .../reports -d {"min_rating": 4} & wait
+{"id":2,"status":"done","created_at":"2026-11-28T07:00:39+00:00","report_date":"2026-11-28","min_rating":4,"forced":false,"trigger":"api","file":"/reports/2/file"}  <- 201
+{"id":2,"status":"done","created_at":"2026-11-28T07:00:39+00:00","report_date":"2026-11-28","min_rating":4,"forced":false,"trigger":"api","file":"/reports/2/file"}  <- 200
+$ ls reports/
+1.pdf
+2.pdf
+$ curl -X POST .../reports -d {"force": true}
+{"id":3,"status":"done","created_at":"2026-11-28T07:00:40+00:00","report_date":"2026-11-28","min_rating":1,"forced":true,"trigger":"api","file":"/reports/3/file"}  <- 201
+$ ls reports/
+1.pdf
+2.pdf
+3.pdf
+# stretch: background mode
+$ curl -X POST .../reports -d {"background": true, "min_rating": 5}
+{"id":4,"status":"pending","created_at":"2026-11-28T07:00:41+00:00","report_date":"2026-11-28","min_rating":5,"forced":false,"trigger":"api","file":null}  <- 202 in 0.023682s
+$ curl .../reports/4   # a few seconds later
+{"id":4,"status":"done","created_at":"2026-11-28T07:00:41+00:00","report_date":"2026-11-28","min_rating":5,"forced":false,"trigger":"api","file":"/reports/4/file"}
