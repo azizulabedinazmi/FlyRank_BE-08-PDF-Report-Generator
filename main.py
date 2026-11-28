@@ -4,15 +4,25 @@ POST /reports            query -> render -> store -> 201 {id, file}
                          already made today (same filter)? -> 200, same id
                          {"force": true}     skip the check, make a new one
                          {"min_rating": 4}   only books rated 4+ (extra)
+                         {"background": true} 202 + id instantly, render later (stretch)
 GET  /reports            every report with its link (extra: control panel)
-GET  /reports/{id}       the bookkeeping row + its link (404 if unknown)
+GET  /reports/{id}       the bookkeeping row: status pending|done|failed + link (404 if unknown)
 GET  /reports/{id}/file  the PDF bytes, served from disk
+
+Stretch: an in-process APScheduler job makes the report every Monday at 08:00
+(cron "0 8 * * 1", override with REPORT_CRON; disable with REPORT_SCHEDULER=off).
 """
+import logging
+import os
+import re
 import sqlite3
 import threading
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, HTTPException
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
+from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -20,7 +30,51 @@ import db
 from render import build_html, html_to_pdf
 from report_data import get_report_data
 
-app = FastAPI(title="PDF report generator")
+log = logging.getLogger("uvicorn.error")
+REPORT_CRON = os.getenv("REPORT_CRON", "0 8 * * 1")  # Mondays 08:00, server local time
+DOW_NAMES = ["sun", "mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+def crontab_trigger(expr: str) -> CronTrigger:
+    """Standard 5-field crontab -> APScheduler trigger.
+
+    Gotcha found while testing: APScheduler numbers weekdays 0=Monday, standard
+    cron numbers them 0=Sunday, so CronTrigger.from_crontab("0 8 * * 1") fires
+    on *Tuesdays*. Translating weekday numbers to names removes the ambiguity.
+    """
+    minute, hour, day, month, dow = expr.split()
+    dow = re.sub(r"\d", lambda m: DOW_NAMES[int(m.group())], dow)
+    return CronTrigger(minute=minute, hour=hour, day=day, month=month, day_of_week=dow)
+
+
+def weekly_report() -> None:
+    """The cron job: same claim -> render path as the API, so it is idempotent too."""
+    conn = db.connect()
+    try:
+        row, created = claim(conn, ReportRequest(), trigger="cron")
+        if created:
+            render_report(row["id"])
+        log.info("cron report %s: id=%s", "created" if created else "already existed", row["id"])
+    finally:
+        conn.close()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    scheduler = None
+    if os.getenv("REPORT_SCHEDULER", "on") != "off":
+        scheduler = BackgroundScheduler()
+        scheduler.add_job(weekly_report, crontab_trigger(REPORT_CRON),
+                          id="weekly_report", coalesce=True, misfire_grace_time=3600)
+        scheduler.start()
+        log.info("scheduler on: weekly report at cron '%s', next run %s",
+                 REPORT_CRON, scheduler.get_job("weekly_report").next_run_time)
+    yield
+    if scheduler:
+        scheduler.shutdown(wait=False)
+
+
+app = FastAPI(title="PDF report generator", lifespan=lifespan)
 
 # Two rapid POSTs land on two worker threads at once. The lock makes
 # "check, then claim" one step inside this process; the unique index in
@@ -34,6 +88,7 @@ render_lock = threading.Lock()
 class ReportRequest(BaseModel):
     force: bool = False
     min_rating: int = Field(1, ge=1, le=5)
+    background: bool = False
 
 
 def reports_dir():
@@ -113,10 +168,15 @@ def health():
 
 
 @app.post("/reports")
-def create_report(body: ReportRequest | None = None):
+def create_report(background_tasks: BackgroundTasks, body: ReportRequest | None = None):
     body = body or ReportRequest()
     conn = db.connect()
     try:
+        if body.background:  # A7 pattern: answer now, do the slow work after the response
+            row, created = claim(conn, body)
+            if created:
+                background_tasks.add_task(render_report, row["id"])
+            return JSONResponse(to_json(row), status_code=202 if created else 200)
         with render_lock:
             row, created = claim(conn, body)
             if created:
