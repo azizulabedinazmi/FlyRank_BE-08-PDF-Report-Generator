@@ -17,10 +17,17 @@ CREATE TABLE IF NOT EXISTS books (
 -- Report bookkeeping lives next to the data. Only the file's *path* is stored,
 -- never its bytes: store and link.
 CREATE TABLE IF NOT EXISTS reports (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    path       TEXT,
-    created_at TEXT NOT NULL
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    path        TEXT,
+    created_at  TEXT    NOT NULL,
+    report_date TEXT    NOT NULL,             -- UTC day, YYYY-MM-DD
+    forced      INTEGER NOT NULL DEFAULT 0    -- 1 = made with {"force": true}
 );
+
+-- Idempotency backstop in the database itself: at most one normal
+-- (non-forced) report per day, even if two processes race.
+CREATE UNIQUE INDEX IF NOT EXISTS one_report_per_day
+    ON reports (report_date) WHERE forced = 0;
 """
 
 
