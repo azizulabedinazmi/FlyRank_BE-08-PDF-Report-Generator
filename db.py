@@ -1,0 +1,23 @@
+"""SQLite connection helper. The whole database is one file: report.db."""
+import sqlite3
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+DB_PATH = ROOT / "report.db"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS books (
+    id     INTEGER PRIMARY KEY,
+    title  TEXT    NOT NULL,
+    price  REAL    NOT NULL,
+    rating INTEGER NOT NULL,
+    url    TEXT    NOT NULL
+);
+"""
+
+
+def connect(path: Path = DB_PATH) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    return conn
